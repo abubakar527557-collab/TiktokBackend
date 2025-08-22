@@ -9,61 +9,55 @@ const bcrypt = require('bcryptjs');
 const fs = require('fs');
 
 const app = express();
-app.use(cors());
-app.use(express.json());
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+// Middleware
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   exposedHeaders: ['Content-Type', 'Authorization', 'Content-Length']
 }));
+app.use(express.json());
+//app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Update your static files middleware to allow proper video streaming
+// In your server.js (backend)
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
+  setHeaders: (res, path) => {
+    if (path.endsWith('.mp4') || path.endsWith('.webm')) {
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+    }
+  }
+}));
+mongoose.set('debug', true);
 
+//const mongoose = require('mongoose');
 
-// MongoDB Connection
-// mongoose.connect(process.env.MONGODB_URI)
-//   .then(() => console.log('Connected to MongoDB'))
-//   .catch(err => console.error('MongoDB connection error:', err));
+const mongoOptions = {
+  retryWrites: false,
+  tls: true,
+  authMechanism: 'SCRAM-SHA-256',
+  serverSelectionTimeoutMS: 60000, // 60s instead of 30
+  socketTimeoutMS: 120000,
+  maxPoolSize: 20,
+  minPoolSize: 2,
+  heartbeatFrequencyMS: 10000
+};
 
-// // Create uploads directory if it doesn't exist
-// const uploadDir = path.join(__dirname, 'uploads');
-// if (!fs.existsSync(uploadDir)) {
-//   fs.mkdirSync(uploadDir, { recursive: true });
-// }
-// 
-
-
-// Connection event handlers
 const connectWithRetry = async () => {
   try {
-    await mongoose.connect(process.env.MONGODB_URI, {
-      serverSelectionTimeoutMS: 30000,
-      socketTimeoutMS: 45000,
-      tls: true,
-      authMechanism: 'SCRAM-SHA-256',
-      retryWrites: false,
-      driverInfo: { 
-        name: 'cosmosdb-mongodb-connector',
-        version: '1.0'
-      }
-    });
-    console.log('Successfully connected to Azure Cosmos DB MongoDB vCore');
-    
-    // Verify connection by listing databases
-    const adminDb = mongoose.connection.db.admin();
-    const dbInfo = await adminDb.command({ listDatabases: 1 });
-    console.log(`Connected to ${dbInfo.databases.length} database(s)`);
-    
+    console.log('Connecting to Cosmos DB...');
+    await mongoose.connect(process.env.MONGODB_URI, mongoOptions);
+    console.log('✅ Successfully connected to Cosmos DB');
   } catch (err) {
-    console.error('Cosmos DB connection error:', err.message);
-    console.log('Retrying connection in 5 seconds...');
+    console.error('❌ Connection failed:', err.message);
     setTimeout(connectWithRetry, 5000);
   }
 };
 
-// Connection event handlers
+// Database event listeners
 mongoose.connection.on('connected', () => {
-  console.log('Mongoose default connection open');
+  console.log('✅ MongoDB connected successfully');
 });
 
 mongoose.connection.on('error', (err) => {
@@ -79,7 +73,7 @@ mongoose.connection.on('disconnected', () => {
 // Initialize connection
 connectWithRetry();
 
-// File upload configuration
+// File Upload Configuration
 const uploadDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
@@ -87,24 +81,21 @@ if (!fs.existsSync(uploadDir)) {
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    console.log('Uploading file to:', uploadDir); // Add this line
-
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const filename = uniqueSuffix + path.extname(file.originalname);
-    console.log('Generated filename:', filename); // Add this line
     cb(null, filename);
   }
 });
 
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'video/mp4', 'video/quicktime'];
+  const allowedTypes = ['video/mp4', 'video/quicktime', 'video/webm'];
   if (allowedTypes.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new Error('Invalid file type. Only images and videos are allowed.'), false);
+    cb(new Error('Invalid file type. Only videos are allowed.'), false);
   }
 };
 
@@ -112,17 +103,17 @@ const upload = multer({
   storage,
   fileFilter,
   limits: { 
-    fileSize: 50 * 1024 * 1024 // 50MB limit
+    fileSize: 100 * 1024 * 1024 // 100MB limit for videos
   }
 });
 
-// Enhanced Schemas with Cosmos DB optimizations
+// Schemas
 const userSchema = new mongoose.Schema({
   username: { 
     type: String, 
     required: true, 
     unique: true,
-    index: true // Important for Cosmos DB performance
+    index: true
   },
   password: { type: String, required: true },
   role: { 
@@ -130,25 +121,38 @@ const userSchema = new mongoose.Schema({
     enum: ['creator', 'consumer'], 
     required: true,
     index: true
-  }
+  },
+  profilePicture: String,
+  bio: String
 }, { timestamps: true });
 
 const mediaSchema = new mongoose.Schema({
   title: { type: String, index: true },
-  caption: String,
-  location: String,
-  people: [{ type: String, index: true }],
+  publisher: String,
+  producer: String,
+  genre: { 
+    type: String, 
+    enum: ['Music', 'Comedy', 'Education', 'Gaming', 'Lifestyle', 'Other'],
+    index: true
+  },
+  ageRating: { 
+    type: String, 
+    enum: ['G', 'PG', 'PG-13', 'R', 'NC-17'],
+    default: 'PG'
+  },
   mediaUrl: { type: String, required: true },
-  mediaType: { type: String, enum: ['image', 'video'], required: true },
+  thumbnailUrl: String,
+  mediaType: { type: String, default: 'video' },
+  duration: Number,
   userId: { 
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'User',
     index: true 
   },
-  ratings: {
-    average: { type: Number, default: 0 },
-    count: { type: Number, default: 0 }
-  }
+  views: { type: Number, default: 0 },
+  likes: { type: Number, default: 0 },
+  shares: { type: Number, default: 0 },
+  hashtags: [{ type: String, index: true }]
 }, { timestamps: true });
 
 const commentSchema = new mongoose.Schema({
@@ -162,7 +166,8 @@ const commentSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId, 
     ref: 'Media',
     index: true 
-  }
+  },
+  likes: { type: Number, default: 0 }
 }, { timestamps: true });
 
 const ratingSchema = new mongoose.Schema({
@@ -184,15 +189,15 @@ const ratingSchema = new mongoose.Schema({
   }
 }, { timestamps: true });
 
-// Add text index for search functionality
-mediaSchema.index({ title: 'text', caption: 'text', location: 'text' });
+// Indexes
+mediaSchema.index({ title: 'text', publisher: 'text', producer: 'text', genre: 'text', hashtags: 'text' });
 
 const User = mongoose.model('User', userSchema);
 const Media = mongoose.model('Media', mediaSchema);
 const Comment = mongoose.model('Comment', commentSchema);
 const Rating = mongoose.model('Rating', ratingSchema);
 
-// Enhanced Authentication Middleware
+// Middleware
 const authenticate = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   
@@ -236,8 +241,7 @@ const authorize = (role) => (req, res, next) => {
   next();
 };
 
-
-// Enhanced Routes with better error handling
+// Routes
 app.post('/api/register', async (req, res) => {
   try {
     const { username, password, role } = req.body;
@@ -266,11 +270,10 @@ app.post('/api/register', async (req, res) => {
 
     await user.save();
 
-    // Generate token for immediate login
     const token = jwt.sign(
       { userId: user._id }, 
       process.env.JWT_SECRET, 
-      { expiresIn: '1h' }
+      { expiresIn: '24h' }
     );
 
     res.status(201).json({ 
@@ -324,7 +327,7 @@ app.post('/api/login', async (req, res) => {
     const token = jwt.sign(
       { userId: user._id }, 
       process.env.JWT_SECRET, 
-      { expiresIn: '1h' }
+      { expiresIn: '24h' }
     );
 
     res.json({ 
@@ -334,7 +337,8 @@ app.post('/api/login', async (req, res) => {
       user: {
         id: user._id,
         username: user.username,
-        role: user.role 
+        role: user.role,
+        profilePicture: user.profilePicture
       }
     });
 
@@ -349,179 +353,331 @@ app.post('/api/login', async (req, res) => {
 
 
 app.post('/api/media', authenticate, authorize('creator'), upload.single('media'), async (req, res) => {
-    try {
-      const { title, caption, location, people } = req.body;
-      
-      // Validate file exists
-      if (!req.file) {
-        return res.status(400).json({ message: 'No file uploaded' });
-      }
-  
-      // Determine media type
-      const mediaType = req.file.mimetype.startsWith('video') ? 'video' : 'image';
-  
-      const media = new Media({
-        title,
-        caption,
-        location,
-        people: people.split(',').map(p => p.trim()),
-        mediaUrl: `https://instagram-clone-backend.azurewebsites.net/uploads/${req.file.filename}`,
-        mediaType,
-        userId: req.user._id
-      });
-  
-      await media.save();
-      res.status(201).json(media);
-    } catch (error) {
-      console.error('Upload error:', error);
-      // Clean up failed upload
-      if (req.file) {
-        fs.unlinkSync(path.join(uploadDir, req.file.filename));
-      }
-      res.status(500).json({ message: error.message });
-    }
-  });
-
-app.get('/api/media', async (req, res) => {
   try {
-    const media = await Media.find().populate('userId', 'username');
-    console.log('Media found:', media.length); // Add this line
-    res.json(media);
+    const { title, publisher, producer, genre, ageRating, hashtags } = req.body;
+    console.log('Body fields:', req.body);
+    
+    if (!req.file) {
+      return res.status(400).json({ 
+        success: false,
+        message: 'No video file uploaded' 
+      });
+    }
+
+    const media = new Media({
+      title,
+      publisher,
+      producer,
+      genre,
+      ageRating,
+      mediaUrl: `/uploads/${req.file.filename}`,
+      mediaType: 'video',
+      userId: req.user._id,
+      hashtags: hashtags ? hashtags.split(',').map(tag => tag.trim()) : []
+    });
+
+    await media.save();
+    
+    // Move the populatedMedia code inside this try block
+    const populatedMedia = await Media.findById(media._id)
+      .populate('userId', 'username profilePicture');
+
+    res.status(201).json({ 
+      success: true,
+      message: 'Video uploaded successfully',
+      media: populatedMedia
+    });
+
   } catch (error) {
-    console.error('Media fetch error:', error); // Add this line
-    res.status(500).json({ message: error.message });
+    console.error('Upload error:', error);
+    if (req.file) {
+      fs.unlinkSync(path.join(uploadDir, req.file.filename));
+    }
+    res.status(500).json({ 
+      success: false,
+      message: error.message 
+    });
   }
 });
 
-app.post('/api/media/:id/ratings', authenticate, async (req, res) => {
-    try {
-      // Check if user already rated this media
-      const existingRating = await Rating.findOne({
-        userId: req.user._id,
-        mediaId: req.params.id
-      });
-  
-      if (existingRating) {
-        existingRating.value = req.body.value;
-        await existingRating.save();
-      } else {
-        const rating = new Rating({
-          value: req.body.value,
-          userId: req.user._id,
-          mediaId: req.params.id
-        });
-        await rating.save();
-      }
-  
-      // Calculate new average rating
-      const ratings = await Rating.find({ mediaId: req.params.id });
-      const averageRating = ratings.reduce((sum, rating) => sum + rating.value, 0) / ratings.length;
-  
-      res.json({ averageRating });
-    } catch (error) {
-      res.status(400).json({ message: error.message });
-    }
-  });
-  // Comment Routes
-app.post('/api/media/:id/comments', authenticate, async (req, res) => {
-    try {
-      const comment = new Comment({
-        text: req.body.text,
-        userId: req.user._id,
-        mediaId: req.params.id
-      });
-      await comment.save();
-      
-      // Populate user info in the response
-      const populatedComment = await Comment.findById(comment._id)
-        .populate('userId', 'username');
-        
-      res.status(201).json(populatedComment);
-    } catch (error) {
-      res.status(400).json({ message: error.message });
-    }
-  });
-  
-  app.get('/api/media/:id/comments', async (req, res) => {
-    try {
-      const comments = await Comment.find({ mediaId: req.params.id })
-        .populate('userId', 'username');
-      res.json(comments);
-    } catch (error) {
-      res.status(500).json({ message: error.message });
-    }
-  });
 
-
-  app.get('/api/health', (req, res) => {
-    const status = mongoose.connection.readyState === 1 ? 
-      'Database connected' : 'Database disconnected';
+app.get('/api/media/latest', async (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit) || 12;
+    const sort = req.query.sort || '-createdAt';
     
+    const videos = await Media.find()
+      .sort(sort)
+      .limit(limit)
+      .populate('userId', 'username profilePicture');
+
     res.json({
-      status: 'API is running',
-      database: status,
-      timestamp: new Date().toISOString()
+      success: true,
+      count: videos.length,
+      data: videos
     });
-  });
-  
-  // Error Handling Middleware
-  app.use((err, req, res, next) => {
-    console.error('Server error:', err.stack);
-    
-    if (err instanceof multer.MulterError) {
-      return res.status(400).json({ 
-        success: false,
-        message: err.message 
-      });
-    }
-  
-    res.status(500).json({ 
+  } catch (error) {
+    console.error('Error fetching latest videos:', error);
+    res.status(500).json({
       success: false,
-      message: 'Internal server error' 
+      message: 'Failed to fetch latest videos'
     });
-  });
+  }
+});
 
-  app.delete('/api/media/:id', authenticate, async (req, res) => {
-    try {
-      // 1. Find the media to get the file path
-      const media = await Media.findById(req.params.id);
-      
-      if (!media) {
-        return res.status(404).json({ message: 'Media not found' });
-      }
-  
-      // 2. Delete the file from uploads directory
-      const filename = media.mediaUrl.split('/').pop();
-      const filePath = path.join(uploadDir, filename);
-      
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-        console.log(`Deleted file: ${filePath}`);
-      }
-  
-      // 3. Delete all related comments and ratings
-      await Comment.deleteMany({ mediaId: req.params.id });
-      await Rating.deleteMany({ mediaId: req.params.id });
-  
-      // 4. Finally delete the media document
-      await Media.findByIdAndDelete(req.params.id);
-  
-      res.json({ success: true, message: 'Media deleted successfully' });
-    } catch (error) {
-      console.error('Delete error:', error);
-      res.status(500).json({ message: error.message });
-    }
-  });
-  
-  const PORT = process.env.PORT || 5000;
-  app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-    console.log(`Upload directory: ${uploadDir}`);
-    console.log(`Cosmos DB connection: ${process.env.MONGODB_URI}`);
-  });
-// const PORT = process.env.PORT || 5000;
-// app.listen(PORT, () => {
-//   console.log(`Server running on port ${PORT}`);
-//   console.log(`Upload directory: ${uploadDir}`);
+// app.get('/api/media', async (req, res) => {
+//   try {
+//     console.log('Fetching all media...'); // Debug log
+//     const media = await Media.find().populate('userId', 'username');
+//     console.log('Found media:', media.length); // Debug log
+//     res.json(media);
+//   } catch (error) {
+//     console.error('Media fetch error:', error);
+//     res.status(500).json({ message: error.message });
+//   }
 // });
 
+// In your media routes (server.js)
+//here
+app.get('/api/media', async (req, res) => {
+  try {
+    // Add timeout handling
+    // const timeoutPromise = new Promise((_, reject) => 
+    //   setTimeout(() => reject(new Error('Database operation timeout')), 25000)
+    // );
+     const media = await Media.find().populate('userId', 'username');
+    console.log('Media found:', media.length); // Add this line
+    res.json(media);
+  } catch (error) {
+    console.error('Media fetch error:', error);
+    res.status(500).json({ 
+      success: false,
+      message: error.message.includes('timeout') 
+        ? 'Database operation timed out' 
+        : 'Error fetching media'
+    });
+  }
+});
+
+app.get('/api/media/search', async (req, res) => {
+  try {
+    const query = req.query.q;
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 10;
+    const skip = (page - 1) * limit;
+
+    if (!query) {
+      return res.status(400).json({ 
+        success: false,
+        message: 'Search query is required' 
+      });
+    }
+
+    const videos = await Media.find({ $text: { $search: query } })
+      .skip(skip)
+      .limit(limit)
+      .populate('userId', 'username profilePicture');
+
+    const total = await Media.countDocuments({ $text: { $search: query } });
+
+    res.json({
+      success: true,
+      videos,
+      total,
+      page,
+      pages: Math.ceil(total / limit)
+    });
+  } catch (error) {
+    res.status(500).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+app.get('/api/media/:id', async (req, res) => {
+  try {
+    const video = await Media.findByIdAndUpdate(
+      req.params.id,
+      { $inc: { views: 1 } },
+      { new: true }
+    ).populate('userId', 'username profilePicture');
+
+    if (!video) {
+      return res.status(404).json({ 
+        success: false,
+        message: 'Video not found' 
+      });
+    }
+
+    res.json({ 
+      success: true,
+      video 
+    });
+  } catch (error) {
+    res.status(500).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+// Comments
+app.post('/api/media/:id/comments', authenticate, async (req, res) => {
+  try {
+    const comment = new Comment({
+      text: req.body.text,
+      userId: req.user._id, // From authentication middleware
+      mediaId: req.params.id
+    });
+
+    await comment.save();
+    
+    // Populate the user data before sending response
+    const populatedComment = await Comment.findById(comment._id)
+      .populate('userId', 'username _id');
+
+    res.status(201).json({ 
+      success: true,
+     // data: populatedComment
+           comment: populatedComment   // 👈 change from "data" to "comment"
+
+    });
+  } catch (error) {
+    res.status(400).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+
+app.get('/api/media/:id/comments', async (req, res) => {
+  try {
+    const comments = await Comment.find({ mediaId: req.params.id })
+      .sort({ createdAt: -1 })
+      .populate('userId', 'username _id'); // Explicitly populate username and _id
+
+    res.json({ 
+      success: true,
+      data: comments
+    });
+  } catch (error) {
+    res.status(500).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+
+
+// Ratings
+app.post('/api/media/:id/ratings', authenticate, async (req, res) => {
+  try {
+    const existingRating = await Rating.findOne({
+      userId: req.user._id,
+      mediaId: req.params.id
+    });
+
+    if (existingRating) {
+      existingRating.value = req.body.value;
+      await existingRating.save();
+    } else {
+      const rating = new Rating({
+        value: req.body.value,
+        userId: req.user._id,
+        mediaId: req.params.id
+      });
+      await rating.save();
+    }
+
+    const ratings = await Rating.find({ mediaId: req.params.id });
+    const averageRating = ratings.reduce((sum, rating) => sum + rating.value, 0) / ratings.length;
+
+    res.json({ 
+      success: true,
+      averageRating 
+    });
+  } catch (error) {
+    res.status(400).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+// User Profile
+app.get('/api/users/:id', async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id)
+      .select('-password');
+
+    if (!user) {
+      return res.status(404).json({ 
+        success: false,
+        message: 'User not found' 
+      });
+    }
+
+    const videos = await Media.find({ userId: user._id })
+      .sort({ createdAt: -1 });
+
+    res.json({ 
+      success: true,
+      user,
+      videos
+    });
+  } catch (error) {
+    res.status(500).json({ 
+      success: false,
+      message: error.message 
+    });
+  }
+});
+
+// Health Check
+app.get('/api/health', (req, res) => {
+  const status = mongoose.connection.readyState === 1 ? 
+    'Database connected' : 'Database disconnected';
+  
+  res.json({
+    status: 'API is running',
+    database: status,
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Error Handling
+app.use((err, req, res, next) => {
+  console.error('Server error:', err.stack);
+  
+  if (err instanceof multer.MulterError) {
+    return res.status(400).json({ 
+      success: false,
+      message: err.message 
+    });
+  }
+
+  res.status(500).json({ 
+    success: false,
+    message: 'Internal server error' 
+  });
+});
+
+// Server
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+  console.log(`Upload directory: ${uploadDir}`);
+  console.log(`Cosmos DB connection: ${process.env.MONGODB_URI}`);
+});
+
+// Add this route before error handlers
+
+
+// Add this for debugging all requests
+app.use((req, res, next) => {
+  console.log(`Incoming request: ${req.method} ${req.path}`);
+  next();
+});
